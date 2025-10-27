@@ -1,0 +1,398 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Upload, Download, Loader2, Key, Settings, XCircle, FileText } from 'lucide-react'; // FileText 아이콘 추가
+
+// === 상수 및 설정 ===
+const MODEL_NAME = 'gemini-2.5-flash-image-preview'; // 이미지 생성에 적합한 모델 사용
+const API_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent`;
+const FIXED_PROMPT = "The character holds a rectangular blank white sign or piece of paper with both hands, positioned directly in front of the lower part of the face. The hands are rendered in a simple, stylized manner, featuring rounded forms with minimal internal detail, reminiscent of cartoon or chibi aesthetics. No distinct clothing is visible except for the implied body outline beneath the hair. The background is pure white. The illustration style is clean, featuring thick, dark outlines and possessing an appealing childlike aesthetic. Retain the character's original hairstyle, facial expression, and overall chibi design from the uploaded image, only modifying it to incorporate the sign element. The output image size must be 500x500 pixels.";
+const API_KEY_STORAGE_KEY = 'chibi_generator_api_key';
+
+// === 지연(Delay) 함수: API 호출 시 지수 백오프를 위한 유틸리티 ===
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// === 이미지 파일 읽기 및 Base64 변환 함수 ===
+const fileToBase64 = (file) => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      // Base64 Data URL에서 'data:image/png;base64,' 등의 헤더를 제거하고 순수 데이터만 추출
+      const base64Data = reader.result.split(',')[1];
+      resolve(base64Data);
+    };
+    reader.onerror = error => reject(error);
+    reader.readAsDataURL(file);
+  });
+};
+
+// === 메인 애플리케이션 컴포넌트 ===
+const App = () => {
+  // 상태 관리
+  const [apiKey, setApiKey] = useState(localStorage.getItem(API_KEY_STORAGE_KEY) || '');
+  const [keyInput, setKeyInput] = useState('');
+  const [isKeySetupVisible, setIsKeySetupVisible] = useState(!apiKey);
+  const [uploadedFile, setUploadedFile] = useState(null);
+  const [uploadedPreview, setUploadedPreview] = useState(null);
+  const [generatedImage, setGeneratedImage] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [downloadFileName, setDownloadFileName] = useState(''); // 다운로드 파일명 상태 추가
+  const fileInputRef = useRef(null);
+
+  // --- API 키 관리 로직 (P6) ---
+
+  // API 키 저장 핸들러
+  const handleSaveApiKey = () => {
+    if (keyInput.trim()) {
+      localStorage.setItem(API_KEY_STORAGE_KEY, keyInput.trim());
+      setApiKey(keyInput.trim());
+      setIsKeySetupVisible(false);
+      setError('');
+    } else {
+      setError('⚠️ API 키를 입력해주세요.');
+    }
+  };
+
+  // API 키 입력 필드 토글
+  const handleToggleKeyInput = () => {
+    setIsKeySetupVisible(prev => !prev);
+    if (apiKey) setKeyInput(apiKey); // 이미 저장된 키가 있으면 불러옴
+  };
+
+  // --- 이미지 업로드 로직 (P1) ---
+
+  const handleFileChange = (file) => {
+    if (file && file.type.startsWith('image/')) {
+      setUploadedFile(file);
+      setUploadedPreview(URL.createObjectURL(file));
+      setGeneratedImage(null);
+      setDownloadFileName(''); // 새 파일 업로드 시 다운로드 파일명 초기화
+      setError('');
+    } else if (file) {
+      setError('⚠️ 이미지만 업로드 가능합니다.');
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files[0];
+    handleFileChange(file);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+  };
+
+  // --- 이미지 생성 로직 (P2/P3) ---
+
+  const generateImage = useCallback(async () => {
+    if (!apiKey) {
+      setError('⚠️ API 키를 먼저 설정해주세요.');
+      setIsKeySetupVisible(true);
+      return;
+    }
+    if (!uploadedFile) {
+      setError('⚠️ 캐릭터 이미지를 업로드해주세요.');
+      return;
+    }
+
+    setIsLoading(true);
+    setError('');
+    setGeneratedImage(null);
+
+    try {
+      const base64Image = await fileToBase64(uploadedFile);
+
+      const payload = {
+        contents: [{
+          role: "user",
+          parts: [
+            { text: FIXED_PROMPT },
+            {
+              inlineData: {
+                mimeType: uploadedFile.type,
+                data: base64Image,
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          responseModalities: ['TEXT', 'IMAGE']
+        }
+      };
+
+      // 지수 백오프를 포함한 API 호출
+      let response;
+      let lastError = null;
+      const maxRetries = 3;
+
+      for (let attempt = 0; attempt < maxRetries; attempt++) {
+        try {
+          const url = `${API_BASE_URL}?key=${apiKey}`;
+          response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+            const errorData = await response.json();
+            throw new Error(`API Error: ${response.status} - ${errorData.error?.message || 'Unknown error'}`);
+          }
+          break; // 성공하면 루프 탈출
+
+        } catch (e) {
+          lastError = e;
+          if (attempt < maxRetries - 1) {
+            const waitTime = Math.pow(2, attempt) * 1000;
+            console.warn(`API 호출 실패. 재시도 (${attempt + 1}/${maxRetries}), ${waitTime / 1000}초 대기...`);
+            await delay(waitTime);
+          }
+        }
+      }
+
+      if (!response || !response.ok) {
+        throw new Error(`이미지 생성 최종 실패: ${lastError.message}`);
+      }
+
+      const result = await response.json();
+      const base64Data = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+
+      if (!base64Data) {
+        throw new Error('API 응답에서 유효한 이미지 데이터를 찾을 수 없습니다.');
+      }
+
+      // Base64 데이터를 Data URL 형식으로 변환하여 상태 저장
+      setGeneratedImage(`data:image/png;base64,${base64Data}`);
+
+    } catch (err) {
+      console.error('이미지 생성 중 오류 발생:', err);
+      setError(`😢 생성 실패: ${err.message}. API 키나 이미지를 확인해주세요.`);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [apiKey, uploadedFile]);
+
+  // --- 결과 다운로드 로직 (P4/P5) ---
+
+  const handleDownload = () => {
+    if (generatedImage) {
+      const fileName = downloadFileName.trim() || `chibi_profile_${Date.now()}`; // 파일명 없으면 기본값
+      const link = document.createElement('a');
+      link.href = generatedImage;
+      link.download = `${fileName}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
+
+  // --- 렌더링 ---
+  
+  // UX/UI 명세의 색상 적용
+  const primaryColor = '#005a9c'; // 포인트 진한 파란색
+  const actionColor = '#4a90e2'; // 액션 파란색
+
+  const AppCard = ({ children, title }) => (
+    <div className="flex flex-col flex-1 min-w-0">
+      <h2 className="text-xl font-bold mb-4 text-center" style={{ color: primaryColor }}>{title}</h2>
+      <div className="bg-white p-6 rounded-xl shadow-lg flex-1 min-h-[300px] flex justify-center items-center">
+        {children}
+      </div>
+    </div>
+  );
+  
+  // Tailwind CSS를 사용하여 디자인 명세 구현
+  return (
+    <div className="min-h-screen p-4 sm:p-8 flex flex-col items-center relative" style={{ backgroundColor: '#f0f8ff', fontFamily: 'Noto Sans KR, sans-serif' }}>
+      {/* 타이틀 및 설정 버튼 */}
+      <header className={`w-full max-w-5xl transition-opacity duration-500 ${!apiKey ? 'opacity-50' : 'opacity-100'}`}>
+        <div className="flex justify-between items-center mb-6">
+          <h1 className="text-3xl font-extrabold" style={{ color: primaryColor }}>
+            🎨 치비캐릭터보드
+          </h1>
+          <button
+            onClick={handleToggleKeyInput}
+            className={`p-2 rounded-full shadow-md transition-all duration-300 flex items-center space-x-1 ${isKeySetupVisible ? 'bg-red-500 text-white' : 'bg-white text-gray-700 hover:bg-gray-100'}`}
+          >
+            <Settings size={20} />
+            <span className="hidden sm:inline-block">설정</span>
+          </button>
+        </div>
+      </header>
+
+      {/* API 키 설정 영역 (P6) */}
+      <div className={`w-full max-w-5xl mb-6 transition-all duration-500 overflow-hidden ${isKeySetupVisible ? 'max-h-96 opacity-100' : 'max-h-0 opacity-0'}`}>
+        <div className="p-4 bg-yellow-50 border border-yellow-200 rounded-lg shadow-inner flex flex-col sm:flex-row items-end sm:items-center space-y-3 sm:space-y-0 sm:space-x-3">
+          <Key className="text-yellow-700 min-w-[20px]" />
+          <input
+            type="password"
+            placeholder="Gemini API Key를 입력하세요 (Local Storage 저장)"
+            value={keyInput}
+            onChange={(e) => { setKeyInput(e.target.value); setError(''); }}
+            className="flex-1 w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-yellow-500 focus:border-yellow-500"
+          />
+          <button
+            onClick={handleSaveApiKey}
+            className="w-full sm:w-auto px-4 py-2 text-white font-semibold rounded-lg shadow-md transition-colors duration-200"
+            style={{ backgroundColor: primaryColor, opacity: keyInput.trim() ? 1 : 0.6 }}
+            disabled={!keyInput.trim()}
+          >
+            저장 & 숨기기
+          </button>
+        </div>
+      </div>
+
+      {/* 메인 콘텐츠 영역 (Fade-in 효과 적용) */}
+      <main className={`w-full max-w-5xl flex flex-col md:flex-row gap-6 transition-opacity duration-500 ${isKeySetupVisible ? 'mt-4' : 'mt-0'}`}>
+
+        {/* 1. 업로드 파일 영역 (P1) */}
+        <AppCard title="1. 업로드 파일 🖼️">
+          {uploadedPreview ? (
+            <div className="flex flex-col items-center w-full">
+              <img
+                src={uploadedPreview}
+                alt="업로드된 캐릭터 이미지 미리보기"
+                className="w-48 h-48 object-contain rounded-lg shadow-md mb-4"
+              />
+              <p className="text-sm text-gray-600 truncate max-w-full">파일: {uploadedFile?.name}</p>
+              <button
+                onClick={() => fileInputRef.current.click()}
+                className="mt-4 px-4 py-2 text-sm text-white font-medium rounded-full shadow-lg hover:shadow-xl transition-all duration-300"
+                style={{ backgroundColor: actionColor }}
+              >
+                다른 이미지 선택
+              </button>
+            </div>
+          ) : (
+            <div
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              onClick={() => fileInputRef.current.click()}
+              className="w-full h-full flex flex-col justify-center items-center border-2 border-dashed border-gray-300 rounded-xl p-8 cursor-pointer hover:border-gray-500 transition-all duration-200"
+            >
+              <Upload size={48} className="text-gray-400 mb-3" />
+              <p className="text-gray-600 text-center">
+                여기에 이미지를 끌어다 놓거나 클릭하여 업로드<br />
+                <span className="text-sm text-gray-400">(프로필용 정방형 이미지를 권장합니다)</span>
+              </p>
+            </div>
+          )}
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={(e) => handleFileChange(e.target.files[0])}
+            accept="image/*"
+            className="hidden"
+          />
+        </AppCard>
+
+        {/* 중앙 제어 패널 */}
+        <div className="w-full md:w-auto md:min-w-[150px] flex flex-col justify-center items-center space-y-4">
+          <button
+            onClick={generateImage}
+            disabled={isLoading || !uploadedFile || isKeySetupVisible}
+            className="w-full md:w-auto min-w-[150px] p-3 text-white font-bold rounded-lg shadow-xl hover:shadow-2xl transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center space-x-2"
+            style={{ backgroundColor: actionColor }}
+          >
+            {isLoading ? (
+              <>
+                <Loader2 size={24} className="animate-spin" />
+                <span>생성 중...</span>
+              </>
+            ) : (
+              <span>✨ 생성 시작!</span>
+            )}
+          </button>
+          
+          {/* 오류 메시지 표시 */}
+          {error && (
+            <div className="mt-4 p-3 bg-red-100 border border-red-300 text-red-700 text-sm rounded-lg flex items-center">
+              <XCircle size={16} className="mr-2 min-w-[16px]" />
+              {error}
+            </div>
+          )}
+        </div>
+
+        {/* 2. 결과물 영역 (P4/P5) */}
+        <AppCard title="2. 결과물 🎁">
+          <div className="relative flex flex-col items-center">
+            {isLoading && !generatedImage && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/70 backdrop-blur-sm rounded-xl">
+                <Loader2 size={48} className="text-gray-500 animate-spin mb-3" />
+                <p className="text-gray-700 font-semibold">치비 캐릭터를 만드는 중...</p>
+              </div>
+            )}
+            
+            {generatedImage ? (
+              <>
+                <div
+                  className="w-48 h-48 border-4 rounded-xl shadow-2xl transition-all duration-300"
+                  style={{ borderColor: primaryColor }} // 진한 파란색 테두리로 강조
+                >
+                  <img
+                    src={generatedImage}
+                    alt="생성된 치비 프로필 이미지"
+                    className="w-full h-full object-cover rounded-lg"
+                    style={{ animation: 'fadeIn 0.5s forwards' }} // 페이드인 효과
+                  />
+                </div>
+                {/* 다운로드 파일명 입력 필드 추가 */}
+                <div className="mt-6 w-full max-w-[200px] flex items-center space-x-2">
+                    <FileText size={20} className="text-gray-500" />
+                    <input
+                        type="text"
+                        placeholder="파일 이름 입력"
+                        value={downloadFileName}
+                        onChange={(e) => setDownloadFileName(e.target.value)}
+                        className="flex-1 p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-400 focus:border-blue-400 text-sm"
+                    />
+                </div>
+                <button
+                  onClick={handleDownload}
+                  className="mt-4 px-6 py-2 text-white font-medium rounded-full shadow-lg hover:shadow-xl transition-all duration-300 flex items-center space-x-2"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <Download size={20} />
+                  <span>결과 이미지 다운로드</span>
+                </button>
+              </>
+            ) : (
+              <p className="text-gray-400 text-center">
+                👆 이미지를 업로드하고 <br />
+                '생성 시작!' 버튼을 눌러주세요.
+              </p>
+            )}
+          </div>
+        </AppCard>
+
+      </main>
+
+      {/* 저작권/정보 텍스트 (고정 CSS 적용) */}
+      <footer className="fixed bottom-0 left-0 right-0 p-2 text-center text-xs text-gray-500 bg-white/70 backdrop-blur-sm border-t border-gray-200">
+        <p>
+          Made BLACKHOLE GWONZZANG😍
+          <a href="https://blog.naver.com/banggahj" target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline ml-1">
+            [blog.naver.com/banggahj]
+          </a>
+        </p>
+      </footer>
+
+      {/* CSS: Fade-in 효과 */}
+      <style>{`
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translateY(10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        main {
+          animation: fadeIn 0.5s forwards;
+        }
+        /* Gowun Dodum 폰트 대안 */
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+        }
+      `}</style>
+    </div>
+  );
+};
+
+export default App;
