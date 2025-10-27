@@ -40,7 +40,7 @@
         const { useState, useEffect, useCallback, useRef } = React;
         
         // ===================================
-        // 인라인 SVG 아이콘 정의 (오류 해결)
+        // 인라인 SVG 아이콘 정의
         // ===================================
         const IconWrapper = ({ children, size = 24, className = '', style = {} }) => (
             <svg
@@ -92,7 +92,7 @@
 
         const Settings = (props) => (
             <IconWrapper {...props}>
-                <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1-2 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1-2 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v-.44a2 2 0 0 1 2-2h.44a2 2 0 0 0 2-2v-.44a2 2 0 0 1 2-2h.44a2 2 0 0 0 2-2v-.44a2 2 0 0 1-2-2h-.44a2 2 0 0 0-2-2v-.44a2 2 0 0 1-2-2h-.44a2 2 0 0 0-2-2v-.44a2 2 0 0 1-2-2h-.44a2 2 0 0 0-2-2z" />
+                <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1-2 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1-2 2h-.44a2 2 0 0 0-2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v.44a2 2 0 0 1 2 2h.44a2 2 0 0 0 2 2v-.44a2 2 0 0 1 2-2h.44a2 2 0 0 0 2-2v-.44a2 2 0 0 1 2-2h.44a2 2 0 0 0 2-2v-.44a2 2 0 0 1-2-2h-.44a2 2 0 0 0-2-2v-.44a2 2 0 0 1-2-2h-.44a2 2 0 0 0-2-2z" />
                 <circle cx="12" cy="12" r="3" />
             </IconWrapper>
         );
@@ -121,6 +121,21 @@
         const API_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent`;
         const FIXED_PROMPT = "The character holds a rectangular blank white sign or piece of paper with both hands, positioned directly in front of the lower part of the face. The hands are rendered in a simple, stylized manner, featuring rounded forms with minimal internal detail, reminiscent of cartoon or chibi aesthetics. No distinct clothing is visible except for the implied body outline beneath the hair. The background is pure white. The illustration style is clean, featuring thick, dark outlines and possessing an appealing childlike aesthetic. Retain the character's original hairstyle, facial expression, and overall chibi design from the uploaded image, only modifying it to incorporate the sign element. The output image size must be 500x500 pixels.";
         const API_KEY_STORAGE_KEY = 'chibi_generator_api_key';
+        
+        // UX/UI 명세의 색상 적용
+        const primaryColor = '#005a9c'; // 포인트 진한 파란색
+        const actionColor = '#4a90e2'; // 액션 파란색
+
+
+        // AppCard 컴포넌트를 App 밖으로 이동하여 정의 안정성 확보 (Focus Loss 해결 시도)
+        const AppCard = ({ children, title }) => (
+            <div className="flex flex-col flex-1 min-w-0">
+                <h2 className="text-xl font-bold mb-4 text-center" style={{ color: primaryColor }}>{title}</h2>
+                <div className="bg-white p-6 rounded-xl shadow-lg flex-1 min-h-[300px] flex justify-center items-center">
+                    {children}
+                </div>
+            </div>
+        );
 
         // === 지연(Delay) 함수: API 호출 시 지수 백오프를 위한 유틸리티 ===
         const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -195,6 +210,12 @@
 
             const handleDragOver = (e) => {
                 e.preventDefault();
+            };
+
+            // --- 파일 이름 변경 핸들러 추가 (버그 수정) ---
+            const handleFileNameChange = (e) => {
+                // 입력된 전체 값을 상태에 설정
+                setDownloadFileName(e.target.value);
             };
 
             // --- 이미지 생성 로직 (P2/P3) ---
@@ -302,19 +323,6 @@
             };
 
             // --- 렌더링 ---
-            
-            // UX/UI 명세의 색상 적용
-            const primaryColor = '#005a9c'; // 포인트 진한 파란색
-            const actionColor = '#4a90e2'; // 액션 파란색
-
-            const AppCard = ({ children, title }) => (
-                <div className="flex flex-col flex-1 min-w-0">
-                    <h2 className="text-xl font-bold mb-4 text-center" style={{ color: primaryColor }}>{title}</h2>
-                    <div className="bg-white p-6 rounded-xl shadow-lg flex-1 min-h-[300px] flex justify-center items-center">
-                        {children}
-                    </div>
-                </div>
-            );
             
             // Tailwind CSS를 사용하여 디자인 명세 구현
             return (
@@ -458,7 +466,7 @@
                                                 type="text"
                                                 placeholder="파일 이름 입력"
                                                 value={downloadFileName}
-                                                onChange={(e) => setDownloadFileName(e.target.value)}
+                                                onChange={handleFileNameChange}
                                                 className="flex-1 p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-400 focus:border-blue-400 text-sm"
                                             />
                                         </div>
